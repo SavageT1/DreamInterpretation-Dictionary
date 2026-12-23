@@ -388,10 +388,10 @@ function DreamCalendar({ entries, onSelect }: { entries: VaultEntry[]; onSelect:
 }
 
 export default function DreamJournal() {
-  const [initialDraft] = useState(readDreamDraft);
-  const [dream, setDream] = useState(initialDraft.dream);
-  const [dreamDate, setDreamDate] = useState(initialDraft.dreamDate);
-  const [dreamBookNotes, setDreamBookNotes] = useState(initialDraft.dreamBookNotes);
+  const [dream, setDream] = useState('');
+  const [dreamDate, setDreamDate] = useState('');
+  const [dreamBookNotes, setDreamBookNotes] = useState('');
+  const [draftReady, setDraftReady] = useState(false);
   const [draftWarning, setDraftWarning] = useState(false);
   const [title, setTitle] = useState('');
   const [interpretation, setInterpretation] = useState('');
@@ -506,10 +506,21 @@ export default function DreamJournal() {
     setVault(readLocalVault());
   }, []);
 
+  // Restore only after mount so the prerendered HTML hydrates consistently.
+  // Do not autosave an empty initial render over an existing draft.
+  useEffect(() => {
+    const existing = readDreamDraft();
+    setDream(existing.dream);
+    setDreamDate(existing.dreamDate);
+    setDreamBookNotes(existing.dreamBookNotes);
+    setDraftReady(true);
+  }, []);
+
   // Preserve unfinished dreams through sign-in redirects, refreshes and checkout.
   useEffect(() => {
+    if (!draftReady) return;
     setDraftWarning(!writeDreamDraft({ dream, dreamDate, dreamBookNotes }));
-  }, [dream, dreamDate, dreamBookNotes]);
+  }, [draftReady, dream, dreamDate, dreamBookNotes]);
 
   useEffect(() => {
     // Completes a sign-in that was handed off to a full-page redirect.
