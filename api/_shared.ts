@@ -379,6 +379,9 @@ async function findLegacyCookieSubscription(request: IncomingMessage, strict = f
 
 export async function getActiveSubscriptionId(request: IncomingMessage, strict = false) {
   const identity = await getFirebaseIdentity(request);
+  if (strict && request.headers.authorization && !identity) {
+    throw new Error('Authenticated membership identity could not be verified.');
+  }
   if (identity) {
     const subscriptionId = (await findActiveSubscriptionForUid(identity.uid, strict))
       ?? (await findActiveSubscriptionForEmail(identity.email, strict));
