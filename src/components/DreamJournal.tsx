@@ -400,6 +400,8 @@ export default function DreamJournal() {
   const [interpretationError, setInterpretationError] = useState('');
   const [freeInterpretationsLeft, setFreeInterpretationsLeft] = useState(FREE_INTERPRETATION_LIMIT);
   const [isPremium, setIsPremium] = useState(false);
+  const [isCheckingAccess, setIsCheckingAccess] = useState(true);
+  const [accessVerificationFailed, setAccessVerificationFailed] = useState(false);
   const [paymentsEnabled, setPaymentsEnabled] = useState(false);
   const [isStartingCheckout, setIsStartingCheckout] = useState(false);
   const [checkoutPlan, setCheckoutPlan] = useState<PlanId | null>(null);
@@ -545,6 +547,9 @@ export default function DreamJournal() {
 
   useEffect(() => {
     if (!authReady) return;
+    let current = true;
+    setIsCheckingAccess(true);
+    setAccessVerificationFailed(false);
     const params = new URLSearchParams(window.location.search);
     const sessionId = params.get('session_id');
     accountHeaders().then((headers) => (
@@ -564,6 +569,7 @@ export default function DreamJournal() {
           error?: string;
         };
         if (!response.ok) throw new Error(data.error || 'Unable to verify access.');
+        if (!current) return;
         setIsPremium(Boolean(data.premium));
         setPaymentsEnabled(Boolean(data.paymentsEnabled) || Boolean(data.premium));
         if (typeof data.freeRemaining === 'number') {
@@ -586,10 +592,17 @@ export default function DreamJournal() {
         window.history.replaceState({}, '', window.location.pathname);
       })
       .catch(() => {
+        if (!current) return;
+        setAccessVerificationFailed(true);
+        setAccountError('Membership access could not be verified. Please try again before purchasing.');
         if (sessionId) {
           setInterpretationError('Your payment is processing, but premium access could not be verified yet.');
         }
+      })
+      .finally(() => {
+        if (current) setIsCheckingAccess(false);
       });
+    return () => { current = false; };
   }, [authReady, member]);
 
   useEffect(() => {
@@ -674,6 +687,7 @@ export default function DreamJournal() {
     }
     setVault([]);
     setIsPremium(false);
+    setIsCheckingAccess(true);
     trackEvent('member_signed_out');
   }
 
@@ -1075,6 +1089,14 @@ export default function DreamJournal() {
   }
 
   async function openBillingRoute(route: '/api/checkout' | '/api/portal', plan?: PlanId) {
+    if (isCheckingAccess) {
+      setAccountError('Checking your existing membership. Please try again shortly.');
+      return;
+    }
+    if (accessVerificationFailed && route === '/api/checkout') {
+      setAccountError('We could not verify your existing membership. Please retry after access is restored; you will not be sent to payment.');
+      return;
+    }
     setCheckoutPlan(plan ?? null);
     setInterpretationError('');
 
@@ -1097,7 +1119,13 @@ export default function DreamJournal() {
         // safe for the /api/portal call (which ignores the body).
         body: route === '/api/checkout' ? JSON.stringify({ plan: plan ?? 'weekly' }) : undefined,
       });
-      const data = (await response.json()) as { url?: string; error?: string };
+      const data = (await response.json()) as { url?: string; error?: string; alreadySubscribed?: boolean };
+      if (response.status === 409 && data.alreadySubscribed) {
+        setIsPremium(true);
+        setShowPaywall(false);
+        setAccountError('Your existing premium subscription was found. No additional payment is needed.');
+        return;
+      }
       if (!response.ok || !data.url) {
         throw new Error(data.error || 'Secure billing could not be opened.');
       }
@@ -1502,10 +1530,12 @@ export default function DreamJournal() {
                 <button
                   type="button"
                   onClick={() => openBillingRoute(isPremium ? '/api/portal' : '/api/checkout', 'weekly')}
-                  disabled={isStartingCheckout || (!isPremium && !paymentsEnabled)}
+                  disabled={isStartingCheckout || isCheckingAccess || accessVerificationFailed || (!isPremium && !paymentsEnabled)}
                   className="mt-5 inline-flex items-center justify-center rounded-full bg-white px-5 py-3 text-sm font-semibold text-slate-950 transition hover:scale-[1.01] disabled:opacity-60"
                 >
-                  {isStartingCheckout && checkoutPlan === 'weekly'
+                  {isCheckingAccess
+                    ? 'Checking membership...'
+                    : isStartingCheckout && checkoutPlan === 'weekly'
                     ? 'Opening secure billing...'
                     : isPremium
                       ? 'Manage subscription'
