@@ -841,6 +841,10 @@ export default function DreamJournal() {
 
     const cleanDream = dream.trim();
     if (!cleanDream) return;
+    if (isCheckingAccess || accessVerificationFailed) {
+      setInterpretationError('We could not finish checking your membership. Your dream text is saved on this device. Please try again when access verification is available.');
+      return;
+    }
 
     if (!isPremium && freeInterpretationsLeft <= 0) {
       setShowPaywall(true);
@@ -914,6 +918,10 @@ export default function DreamJournal() {
 
   async function submitFollowUp(question: string) {
     if (isFollowUpLoading) return;
+    if (isCheckingAccess || accessVerificationFailed) {
+      setFollowUpError('Membership verification is temporarily unavailable. Please try again.');
+      return;
+    }
     if (!isPremium && freeInterpretationsLeft <= 0) {
       setShowPaywall(true);
       return;
