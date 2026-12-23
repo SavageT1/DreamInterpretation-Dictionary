@@ -69,7 +69,7 @@ export default async function handler(request: IncomingMessage, response: Server
       return sendJson(response, 401, { error: 'Please sign in with Google before subscribing.' });
     }
     // Do not start a second paid subscription for an already-entitled account.
-    const existingSubscriptionId = await getActiveSubscriptionId(request);
+    const existingSubscriptionId = await getActiveSubscriptionId(request, true);
     if (existingSubscriptionId) {
       return sendJson(response, 409, {
         error: 'This account already has an active subscription. Your access is available without paying again.',
