@@ -319,7 +319,7 @@ export async function getFirebaseIdentity(request: IncomingMessage): Promise<Fir
   }
 }
 
-export async function findActiveSubscriptionForEmail(email: string) {
+export async function findActiveSubscriptionForEmail(email: string, strict = false) {
   try {
     const customers = await stripeRequest(
       `/v1/customers?email=${encodeURIComponent(email)}&limit=10`,
@@ -334,7 +334,8 @@ export async function findActiveSubscriptionForEmail(email: string) {
         .find((subscription) => subscription.status === 'active' || subscription.status === 'trialing');
       if (typeof active?.id === 'string') return active.id;
     }
-  } catch {
+  } catch (error) {
+    if (strict) throw error;
     return null;
   }
   return null;
@@ -343,7 +344,7 @@ export async function findActiveSubscriptionForEmail(email: string) {
 // Premium belongs to a signed-in account. Subscriptions created at checkout carry
 // the Firebase uid in metadata, which is the primary lookup. The email match only
 // covers older subscriptions bought before sign-in was required.
-export async function findActiveSubscriptionForUid(uid: string) {
+export async function findActiveSubscriptionForUid(uid: string, strict = false) {
   try {
     const result = await stripeRequest(
       `/v1/subscriptions/search?query=${encodeURIComponent(`metadata['firebase_uid']:'${uid}'`)}&limit=10`,
@@ -352,14 +353,15 @@ export async function findActiveSubscriptionForUid(uid: string) {
     const active = list.find((subscription) =>
       subscription.status === 'active' || subscription.status === 'trialing');
     return typeof active?.id === 'string' ? active.id : null;
-  } catch {
+  } catch (error) {
+    if (strict) throw error;
     return null;
   }
 }
 
 // Subscriptions bought before sign-in was required have no uid in metadata. They
 // are still honored through the browser cookie, so existing subscribers keep access.
-async function findLegacyCookieSubscription(request: IncomingMessage) {
+async function findLegacyCookieSubscription(request: IncomingMessage, strict = false) {
   const subscriptionId = readPremiumSubscriptionId(request);
   if (!subscriptionId) return null;
   try {
@@ -369,17 +371,18 @@ async function findLegacyCookieSubscription(request: IncomingMessage) {
     const metadata = subscription.metadata as { firebase_uid?: unknown } | undefined;
     const isActive = subscription.status === 'active' || subscription.status === 'trialing';
     return isActive && !metadata?.firebase_uid ? subscriptionId : null;
-  } catch {
+  } catch (error) {
+    if (strict) throw error;
     return null;
   }
 }
 
-export async function getActiveSubscriptionId(request: IncomingMessage) {
+export async function getActiveSubscriptionId(request: IncomingMessage, strict = false) {
   const identity = await getFirebaseIdentity(request);
   if (identity) {
-    const subscriptionId = (await findActiveSubscriptionForUid(identity.uid))
-      ?? (await findActiveSubscriptionForEmail(identity.email));
+    const subscriptionId = (await findActiveSubscriptionForUid(identity.uid, strict))
+      ?? (await findActiveSubscriptionForEmail(identity.email, strict));
     if (subscriptionId) return subscriptionId;
   }
-  return findLegacyCookieSubscription(request);
+  return findLegacyCookieSubscription(request, strict);
 }
