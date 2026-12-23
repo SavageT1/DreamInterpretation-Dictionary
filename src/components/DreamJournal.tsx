@@ -760,8 +760,8 @@ export default function DreamJournal() {
   }
 
   function chooseCalendarDate(date: string, entry?: VaultEntry) {
+    if (entry && !handleLoad(entry)) return;
     setDreamDate(date);
-    if (entry) handleLoad(entry);
     scrollToDreamForm();
   }
 
@@ -1048,13 +1048,19 @@ export default function DreamJournal() {
     }
   }
 
-  function handleLoad(entry: VaultEntry) {
+  function handleLoad(entry: VaultEntry): boolean {
+    if (dream.trim() && dream.trim() !== entry.dream && !window.confirm(
+      'Opening this saved dream will replace the text currently in the editor. Your current draft remains stored on this device until you confirm. Continue?',
+    )) {
+      return false;
+    }
     setDream(entry.dream);
     setDreamBookNotes(entry.dreamBookNotes);
     setTitle(entry.title);
     setInterpretation(entry.interpretation);
     setInterpretedDream(entry.dream);
     setSelectedId(entry.id);
+    return true;
   }
 
   async function toggleStar(id: string) {
