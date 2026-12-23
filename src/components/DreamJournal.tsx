@@ -90,6 +90,28 @@ const REDIRECT_FALLBACK_CODES = new Set([
 type PlanId = 'weekly' | 'monthly' | 'annual';
 
 const STORAGE_KEY = 'dream-interpretation-dictionary:vault:v1';
+const DRAFT_KEY = 'dream-interpretation-dictionary:draft:v1';
+type DreamDraft = { dream: string; dreamDate: string; dreamBookNotes: string };
+function readDreamDraft(): DreamDraft {
+  try {
+    const data = JSON.parse(window.localStorage.getItem(DRAFT_KEY) || '{}') as Partial<DreamDraft>;
+    return {
+      dream: typeof data.dream === 'string' ? data.dream : '',
+      dreamDate: typeof data.dreamDate === 'string' ? data.dreamDate : '',
+      dreamBookNotes: typeof data.dreamBookNotes === 'string' ? data.dreamBookNotes : '',
+    };
+  } catch {
+    return { dream: '', dreamDate: '', dreamBookNotes: '' };
+  }
+}
+function writeDreamDraft(draft: DreamDraft): boolean {
+  try {
+    window.localStorage.setItem(DRAFT_KEY, JSON.stringify(draft));
+    return true;
+  } catch {
+    return false;
+  }
+}
 const FREE_ENTRY_LIMIT = 3;
 const FREE_INTERPRETATION_LIMIT = 3;
 
@@ -345,7 +367,7 @@ function useSpeechToText(onTranscript: (text: string) => void) {
   return { isListening, isSupported, errorMessage, toggle };
 }
 
-function DreamCalendar({ entries, onSelect }: { entries: VaultEntry[]; onSelect: (id: string) => void }) {
+function DreamCalendar({ entries, onSelect }: { entries: VaultEntry[]; onSelect: (date: string, entry?: VaultEntry) => void }) {
   const latest = entries[0]?.createdAt ? new Date(entries[0].createdAt) : new Date();
   const [month, setMonth] = useState(new Date(latest.getFullYear(), latest.getMonth(), 1));
   const year = month.getFullYear();
@@ -355,20 +377,22 @@ function DreamCalendar({ entries, onSelect }: { entries: VaultEntry[]; onSelect:
   const byDay = new Map<string, VaultEntry[]>();
 
   entries.forEach((entry) => {
-    const key = new Date(entry.createdAt).toISOString().slice(0, 10);
+    const key = entry.dreamDate || new Date(entry.createdAt).toLocaleDateString('en-CA');
     byDay.set(key, [...(byDay.get(key) || []), entry]);
   });
 
   return <section className="dream-calendar mt-5" aria-label="Dream calendar">
     <div className="flex items-center justify-between gap-3"><div><p className="text-sm font-semibold text-slate-950">{month.toLocaleDateString(undefined, { month: 'long', year: 'numeric' })}</p><p className="text-xs text-slate-600">Dream logo = entry saved</p></div><div className="flex gap-1"><button type="button" aria-label="Previous month" onClick={() => setMonth(new Date(year, monthIndex - 1, 1))} className="calendar-nav">‹</button><button type="button" aria-label="Next month" onClick={() => setMonth(new Date(year, monthIndex + 1, 1))} className="calendar-nav">›</button></div></div>
-    <div className="calendar-grid mt-3">{['S', 'M', 'T', 'W', 'T', 'F', 'S'].map((day, index) => <span key={`${day}-${index}`} className="calendar-weekday">{day}</span>)}{Array.from({ length: firstDay }).map((_, index) => <span key={`empty-${index}`} className="calendar-day calendar-empty" />)}{Array.from({ length: daysInMonth }, (_, index) => { const day = index + 1; const key = `${year}-${String(monthIndex + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`; const dayEntries = byDay.get(key) || []; return <button key={key} type="button" className={`calendar-day ${dayEntries.length ? 'calendar-has-entry' : ''}`} onClick={() => dayEntries[0] && onSelect(dayEntries[0].id)} aria-label={dayEntries.length ? `${day} with dream entry` : `${day}`}><span>{day}</span>{dayEntries.length ? <img src="/dream-brand-icon.png" alt="" /> : null}</button>; })}</div>
+    <div className="calendar-grid mt-3">{['S', 'M', 'T', 'W', 'T', 'F', 'S'].map((day, index) => <span key={`${day}-${index}`} className="calendar-weekday">{day}</span>)}{Array.from({ length: firstDay }).map((_, index) => <span key={`empty-${index}`} className="calendar-day calendar-empty" />)}{Array.from({ length: daysInMonth }, (_, index) => { const day = index + 1; const key = `${year}-${String(monthIndex + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`; const dayEntries = byDay.get(key) || []; return <button key={key} type="button" className={`calendar-day ${dayEntries.length ? 'calendar-has-entry' : ''}`} onClick={() => onSelect(key, dayEntries[0])} aria-label={dayEntries.length ? `${day} with dream entry` : `${day}`}><span>{day}</span>{dayEntries.length ? <img src="/dream-brand-icon.png" alt="" /> : null}</button>; })}</div>
   </section>;
 }
 
 export default function DreamJournal() {
-  const [dream, setDream] = useState('');
-  const [dreamDate, setDreamDate] = useState('');
-  const [dreamBookNotes, setDreamBookNotes] = useState('');
+  const [initialDraft] = useState(readDreamDraft);
+  const [dream, setDream] = useState(initialDraft.dream);
+  const [dreamDate, setDreamDate] = useState(initialDraft.dreamDate);
+  const [dreamBookNotes, setDreamBookNotes] = useState(initialDraft.dreamBookNotes);
+  const [draftWarning, setDraftWarning] = useState(false);
   const [title, setTitle] = useState('');
   const [interpretation, setInterpretation] = useState('');
   const [interpretedDream, setInterpretedDream] = useState('');
@@ -479,6 +503,11 @@ export default function DreamJournal() {
   useEffect(() => {
     setVault(readLocalVault());
   }, []);
+
+  // Preserve unfinished dreams through sign-in redirects, refreshes and checkout.
+  useEffect(() => {
+    setDraftWarning(!writeDreamDraft({ dream, dreamDate, dreamBookNotes }));
+  }, [dream, dreamDate, dreamBookNotes]);
 
   useEffect(() => {
     // Completes a sign-in that was handed off to a full-page redirect.
@@ -716,6 +745,12 @@ export default function DreamJournal() {
     }, 650);
   }
 
+  function chooseCalendarDate(date: string, entry?: VaultEntry) {
+    setDreamDate(date);
+    if (entry) handleLoad(entry);
+    scrollToDreamForm();
+  }
+
   function openDashboardEntry(entry: VaultEntry) {
     handleLoad(entry);
     scrollToDreamForm();
@@ -750,6 +785,8 @@ export default function DreamJournal() {
   }, [orderedVault]);
 
   function handleDreamChange(nextDream: string) {
+    // Persist synchronously before a redirect can interrupt the next render.
+    setDraftWarning(!writeDreamDraft({ dream: nextDream, dreamDate, dreamBookNotes }));
     setDream(nextDream);
     setInterpretationError('');
 
@@ -1224,7 +1261,7 @@ export default function DreamJournal() {
             <section className="rounded-3xl border border-white/10 bg-slate-950/70 p-6" aria-label="Dream calendar">
               <h2 className="font-display text-xl text-white">Dream calendar</h2>
               <p className="mt-1 text-xs text-slate-400">Days with a saved dream entry show the dream logo.</p>
-              <DreamCalendar entries={orderedVault} onSelect={setSelectedId} />
+              <DreamCalendar entries={orderedVault} onSelect={chooseCalendarDate} />
             </section>
           </section>
         ) : (
@@ -1276,6 +1313,8 @@ export default function DreamJournal() {
                   placeholder="I had a dream about..."
                   className="dream-entry-field w-full rounded-3xl border border-white/80 bg-white px-4 py-4 text-sm leading-6 text-slate-900 shadow-lg shadow-black/20 outline-none transition placeholder:text-slate-400 focus:border-fuchsia-400/60"
                 />
+                <span className="text-xs text-slate-400">Unfinished dreams are saved on this device and restored after sign-in. On shared devices, other browser users may access the draft.</span>
+                {draftWarning ? <span role="alert" className="text-xs text-amber-300">Local saving is blocked. Copy your dream before leaving this page.</span> : null}
                 <span className="text-xs text-slate-500">Include what happened, who was there, and how it felt.</span>
                 <span className="text-xs text-slate-500">
                   Our Dream AI will securely read and interpret your dream, then break down the possible meaning for you.
@@ -1591,7 +1630,7 @@ export default function DreamJournal() {
                 )}
               </div>
 
-              {!member ? <DreamCalendar entries={orderedVault} onSelect={setSelectedId} /> : null}
+              {!member ? <DreamCalendar entries={orderedVault} onSelect={chooseCalendarDate} /> : null}
 
               {patternInsight ? (
                 <div className="mt-5 rounded-2xl border border-fuchsia-400/20 bg-fuchsia-500/5 p-4">
