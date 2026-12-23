@@ -90,6 +90,28 @@ const REDIRECT_FALLBACK_CODES = new Set([
 type PlanId = 'weekly' | 'monthly' | 'annual';
 
 const STORAGE_KEY = 'dream-interpretation-dictionary:vault:v1';
+const DRAFT_KEY = 'dream-interpretation-dictionary:draft:v1';
+type DreamDraft = { dream: string; dreamDate: string; dreamBookNotes: string };
+function readDreamDraft(): DreamDraft {
+  try {
+    const data = JSON.parse(window.localStorage.getItem(DRAFT_KEY) || '{}') as Partial<DreamDraft>;
+    return {
+      dream: typeof data.dream === 'string' ? data.dream : '',
+      dreamDate: typeof data.dreamDate === 'string' ? data.dreamDate : '',
+      dreamBookNotes: typeof data.dreamBookNotes === 'string' ? data.dreamBookNotes : '',
+    };
+  } catch {
+    return { dream: '', dreamDate: '', dreamBookNotes: '' };
+  }
+}
+function writeDreamDraft(draft: DreamDraft): boolean {
+  try {
+    window.localStorage.setItem(DRAFT_KEY, JSON.stringify(draft));
+    return true;
+  } catch {
+    return false;
+  }
+}
 const FREE_ENTRY_LIMIT = 3;
 const FREE_INTERPRETATION_LIMIT = 3;
 
@@ -345,7 +367,7 @@ function useSpeechToText(onTranscript: (text: string) => void) {
   return { isListening, isSupported, errorMessage, toggle };
 }
 
-function DreamCalendar({ entries, onSelect }: { entries: VaultEntry[]; onSelect: (id: string) => void }) {
+function DreamCalendar({ entries, onSelect }: { entries: VaultEntry[]; onSelect: (date: string, entry?: VaultEntry) => void }) {
   const latest = entries[0]?.createdAt ? new Date(entries[0].createdAt) : new Date();
   const [month, setMonth] = useState(new Date(latest.getFullYear(), latest.getMonth(), 1));
   const year = month.getFullYear();
@@ -355,13 +377,13 @@ function DreamCalendar({ entries, onSelect }: { entries: VaultEntry[]; onSelect:
   const byDay = new Map<string, VaultEntry[]>();
 
   entries.forEach((entry) => {
-    const key = new Date(entry.createdAt).toISOString().slice(0, 10);
+    const key = entry.dreamDate || new Date(entry.createdAt).toLocaleDateString('en-CA');
     byDay.set(key, [...(byDay.get(key) || []), entry]);
   });
 
   return <section className="dream-calendar mt-5" aria-label="Dream calendar">
     <div className="flex items-center justify-between gap-3"><div><p className="text-sm font-semibold text-slate-950">{month.toLocaleDateString(undefined, { month: 'long', year: 'numeric' })}</p><p className="text-xs text-slate-600">Dream logo = entry saved</p></div><div className="flex gap-1"><button type="button" aria-label="Previous month" onClick={() => setMonth(new Date(year, monthIndex - 1, 1))} className="calendar-nav">‹</button><button type="button" aria-label="Next month" onClick={() => setMonth(new Date(year, monthIndex + 1, 1))} className="calendar-nav">›</button></div></div>
-    <div className="calendar-grid mt-3">{['S', 'M', 'T', 'W', 'T', 'F', 'S'].map((day, index) => <span key={`${day}-${index}`} className="calendar-weekday">{day}</span>)}{Array.from({ length: firstDay }).map((_, index) => <span key={`empty-${index}`} className="calendar-day calendar-empty" />)}{Array.from({ length: daysInMonth }, (_, index) => { const day = index + 1; const key = `${year}-${String(monthIndex + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`; const dayEntries = byDay.get(key) || []; return <button key={key} type="button" className={`calendar-day ${dayEntries.length ? 'calendar-has-entry' : ''}`} onClick={() => dayEntries[0] && onSelect(dayEntries[0].id)} aria-label={dayEntries.length ? `${day} with dream entry` : `${day}`}><span>{day}</span>{dayEntries.length ? <img src="/dream-brand-icon.png" alt="" /> : null}</button>; })}</div>
+    <div className="calendar-grid mt-3">{['S', 'M', 'T', 'W', 'T', 'F', 'S'].map((day, index) => <span key={`${day}-${index}`} className="calendar-weekday">{day}</span>)}{Array.from({ length: firstDay }).map((_, index) => <span key={`empty-${index}`} className="calendar-day calendar-empty" />)}{Array.from({ length: daysInMonth }, (_, index) => { const day = index + 1; const key = `${year}-${String(monthIndex + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`; const dayEntries = byDay.get(key) || []; return <button key={key} type="button" className={`calendar-day ${dayEntries.length ? 'calendar-has-entry' : ''}`} onClick={() => onSelect(key, dayEntries[0])} aria-label={dayEntries.length ? `${day} with dream entry` : `${day}`}><span>{day}</span>{dayEntries.length ? <img src="/dream-brand-icon.png" alt="" /> : null}</button>; })}</div>
   </section>;
 }
 
@@ -369,6 +391,8 @@ export default function DreamJournal() {
   const [dream, setDream] = useState('');
   const [dreamDate, setDreamDate] = useState('');
   const [dreamBookNotes, setDreamBookNotes] = useState('');
+  const [draftReady, setDraftReady] = useState(false);
+  const [draftWarning, setDraftWarning] = useState(false);
   const [title, setTitle] = useState('');
   const [interpretation, setInterpretation] = useState('');
   const [interpretedDream, setInterpretedDream] = useState('');
@@ -376,6 +400,8 @@ export default function DreamJournal() {
   const [interpretationError, setInterpretationError] = useState('');
   const [freeInterpretationsLeft, setFreeInterpretationsLeft] = useState(FREE_INTERPRETATION_LIMIT);
   const [isPremium, setIsPremium] = useState(false);
+  const [isCheckingAccess, setIsCheckingAccess] = useState(true);
+  const [accessVerificationFailed, setAccessVerificationFailed] = useState(false);
   const [paymentsEnabled, setPaymentsEnabled] = useState(false);
   const [isStartingCheckout, setIsStartingCheckout] = useState(false);
   const [checkoutPlan, setCheckoutPlan] = useState<PlanId | null>(null);
@@ -480,6 +506,22 @@ export default function DreamJournal() {
     setVault(readLocalVault());
   }, []);
 
+  // Restore only after mount so the prerendered HTML hydrates consistently.
+  // Do not autosave an empty initial render over an existing draft.
+  useEffect(() => {
+    const existing = readDreamDraft();
+    setDream(existing.dream);
+    setDreamDate(existing.dreamDate);
+    setDreamBookNotes(existing.dreamBookNotes);
+    setDraftReady(true);
+  }, []);
+
+  // Preserve unfinished dreams through sign-in redirects, refreshes and checkout.
+  useEffect(() => {
+    if (!draftReady) return;
+    setDraftWarning(!writeDreamDraft({ dream, dreamDate, dreamBookNotes }));
+  }, [draftReady, dream, dreamDate, dreamBookNotes]);
+
   useEffect(() => {
     // Completes a sign-in that was handed off to a full-page redirect.
     getRedirectResult(auth).catch(() => {
@@ -516,6 +558,9 @@ export default function DreamJournal() {
 
   useEffect(() => {
     if (!authReady) return;
+    let current = true;
+    setIsCheckingAccess(true);
+    setAccessVerificationFailed(false);
     const params = new URLSearchParams(window.location.search);
     const sessionId = params.get('session_id');
     accountHeaders().then((headers) => (
@@ -535,6 +580,7 @@ export default function DreamJournal() {
           error?: string;
         };
         if (!response.ok) throw new Error(data.error || 'Unable to verify access.');
+        if (!current) return;
         setIsPremium(Boolean(data.premium));
         setPaymentsEnabled(Boolean(data.paymentsEnabled) || Boolean(data.premium));
         if (typeof data.freeRemaining === 'number') {
@@ -557,10 +603,17 @@ export default function DreamJournal() {
         window.history.replaceState({}, '', window.location.pathname);
       })
       .catch(() => {
+        if (!current) return;
+        setAccessVerificationFailed(true);
+        setAccountError('Membership access could not be verified. Please try again before purchasing.');
         if (sessionId) {
           setInterpretationError('Your payment is processing, but premium access could not be verified yet.');
         }
+      })
+      .finally(() => {
+        if (current) setIsCheckingAccess(false);
       });
+    return () => { current = false; };
   }, [authReady, member]);
 
   useEffect(() => {
@@ -645,6 +698,7 @@ export default function DreamJournal() {
     }
     setVault([]);
     setIsPremium(false);
+    setIsCheckingAccess(true);
     trackEvent('member_signed_out');
   }
 
@@ -716,6 +770,12 @@ export default function DreamJournal() {
     }, 650);
   }
 
+  function chooseCalendarDate(date: string, entry?: VaultEntry) {
+    if (entry && !handleLoad(entry)) return;
+    setDreamDate(date);
+    scrollToDreamForm();
+  }
+
   function openDashboardEntry(entry: VaultEntry) {
     handleLoad(entry);
     scrollToDreamForm();
@@ -750,6 +810,8 @@ export default function DreamJournal() {
   }, [orderedVault]);
 
   function handleDreamChange(nextDream: string) {
+    // Persist synchronously before a redirect can interrupt the next render.
+    setDraftWarning(!writeDreamDraft({ dream: nextDream, dreamDate, dreamBookNotes }));
     setDream(nextDream);
     setInterpretationError('');
 
@@ -790,6 +852,10 @@ export default function DreamJournal() {
 
     const cleanDream = dream.trim();
     if (!cleanDream) return;
+    if (isCheckingAccess || accessVerificationFailed) {
+      setInterpretationError('We could not finish checking your membership. Your dream text is saved on this device. Please try again when access verification is available.');
+      return;
+    }
 
     if (!isPremium && freeInterpretationsLeft <= 0) {
       setShowPaywall(true);
@@ -863,6 +929,10 @@ export default function DreamJournal() {
 
   async function submitFollowUp(question: string) {
     if (isFollowUpLoading) return;
+    if (isCheckingAccess || accessVerificationFailed) {
+      setFollowUpError('Membership verification is temporarily unavailable. Please try again.');
+      return;
+    }
     if (!isPremium && freeInterpretationsLeft <= 0) {
       setShowPaywall(true);
       return;
@@ -997,13 +1067,19 @@ export default function DreamJournal() {
     }
   }
 
-  function handleLoad(entry: VaultEntry) {
+  function handleLoad(entry: VaultEntry): boolean {
+    if (dream.trim() && dream.trim() !== entry.dream && !window.confirm(
+      'Opening this saved dream will replace the text currently in the editor. Your current draft remains stored on this device until you confirm. Continue?',
+    )) {
+      return false;
+    }
     setDream(entry.dream);
     setDreamBookNotes(entry.dreamBookNotes);
     setTitle(entry.title);
     setInterpretation(entry.interpretation);
     setInterpretedDream(entry.dream);
     setSelectedId(entry.id);
+    return true;
   }
 
   async function toggleStar(id: string) {
@@ -1038,6 +1114,14 @@ export default function DreamJournal() {
   }
 
   async function openBillingRoute(route: '/api/checkout' | '/api/portal', plan?: PlanId) {
+    if (isCheckingAccess) {
+      setAccountError('Checking your existing membership. Please try again shortly.');
+      return;
+    }
+    if (accessVerificationFailed && route === '/api/checkout') {
+      setAccountError('We could not verify your existing membership. Please retry after access is restored; you will not be sent to payment.');
+      return;
+    }
     setCheckoutPlan(plan ?? null);
     setInterpretationError('');
 
@@ -1060,7 +1144,13 @@ export default function DreamJournal() {
         // safe for the /api/portal call (which ignores the body).
         body: route === '/api/checkout' ? JSON.stringify({ plan: plan ?? 'weekly' }) : undefined,
       });
-      const data = (await response.json()) as { url?: string; error?: string };
+      const data = (await response.json()) as { url?: string; error?: string; alreadySubscribed?: boolean };
+      if (response.status === 409 && data.alreadySubscribed) {
+        setIsPremium(true);
+        setShowPaywall(false);
+        setAccountError('Your existing premium subscription was found. No additional payment is needed.');
+        return;
+      }
       if (!response.ok || !data.url) {
         throw new Error(data.error || 'Secure billing could not be opened.');
       }
@@ -1224,7 +1314,7 @@ export default function DreamJournal() {
             <section className="rounded-3xl border border-white/10 bg-slate-950/70 p-6" aria-label="Dream calendar">
               <h2 className="font-display text-xl text-white">Dream calendar</h2>
               <p className="mt-1 text-xs text-slate-400">Days with a saved dream entry show the dream logo.</p>
-              <DreamCalendar entries={orderedVault} onSelect={setSelectedId} />
+              <DreamCalendar entries={orderedVault} onSelect={chooseCalendarDate} />
             </section>
           </section>
         ) : (
@@ -1276,6 +1366,8 @@ export default function DreamJournal() {
                   placeholder="I had a dream about..."
                   className="dream-entry-field w-full rounded-3xl border border-white/80 bg-white px-4 py-4 text-sm leading-6 text-slate-900 shadow-lg shadow-black/20 outline-none transition placeholder:text-slate-400 focus:border-fuchsia-400/60"
                 />
+                <span className="text-xs text-slate-400">Unfinished dreams are saved on this device and restored after sign-in. On shared devices, other browser users may access the draft.</span>
+                {draftWarning ? <span role="alert" className="text-xs text-amber-300">Local saving is blocked. Copy your dream before leaving this page.</span> : null}
                 <span className="text-xs text-slate-500">Include what happened, who was there, and how it felt.</span>
                 <span className="text-xs text-slate-500">
                   Our Dream AI will securely read and interpret your dream, then break down the possible meaning for you.
@@ -1463,10 +1555,12 @@ export default function DreamJournal() {
                 <button
                   type="button"
                   onClick={() => openBillingRoute(isPremium ? '/api/portal' : '/api/checkout', 'weekly')}
-                  disabled={isStartingCheckout || (!isPremium && !paymentsEnabled)}
+                  disabled={isStartingCheckout || isCheckingAccess || accessVerificationFailed || (!isPremium && !paymentsEnabled)}
                   className="mt-5 inline-flex items-center justify-center rounded-full bg-white px-5 py-3 text-sm font-semibold text-slate-950 transition hover:scale-[1.01] disabled:opacity-60"
                 >
-                  {isStartingCheckout && checkoutPlan === 'weekly'
+                  {isCheckingAccess
+                    ? 'Checking membership...'
+                    : isStartingCheckout && checkoutPlan === 'weekly'
                     ? 'Opening secure billing...'
                     : isPremium
                       ? 'Manage subscription'
@@ -1591,7 +1685,7 @@ export default function DreamJournal() {
                 )}
               </div>
 
-              {!member ? <DreamCalendar entries={orderedVault} onSelect={setSelectedId} /> : null}
+              {!member ? <DreamCalendar entries={orderedVault} onSelect={chooseCalendarDate} /> : null}
 
               {patternInsight ? (
                 <div className="mt-5 rounded-2xl border border-fuchsia-400/20 bg-fuchsia-500/5 p-4">
